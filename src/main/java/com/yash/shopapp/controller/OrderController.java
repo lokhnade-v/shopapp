@@ -1,58 +1,114 @@
 package com.yash.shopapp.controller;
 
-import com.yash.shopapp.dto.AdminOrderUpdateRequest;
-import com.yash.shopapp.dto.CheckoutRequest;
-import com.yash.shopapp.dto.OrderResponse;
+import com.yash.shopapp.dto.OrderDTO;
+import com.yash.shopapp.enums.OrderStatus;
+import com.yash.shopapp.response.ApiResponse;
 import com.yash.shopapp.service.OrderService;
-import lombok.RequiredArgsConstructor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
 /**
- * Order endpoints for users and admin.
+ * REST controller for order management operations.
+ * Handles order placement, tracking, and management.
  */
 @RestController
 @RequestMapping("/api/orders")
-@RequiredArgsConstructor
+@CrossOrigin(origins = "*", maxAge = 3600)
 public class OrderController {
 
-    private final OrderService orderService;
+    private static final Logger logger = LoggerFactory.getLogger(OrderController.class);
 
-    @PostMapping("/checkout")
-    public ResponseEntity<OrderResponse> checkout(@AuthenticationPrincipal UserDetails userDetails, @RequestBody CheckoutRequest req) {
-        return ResponseEntity.ok(orderService.checkout(userDetails.getUsername(), req));
+    @Autowired
+    private OrderService orderService;
+
+    /**
+     * Place new order from cart
+     */
+    @PostMapping("/place")
+    @PreAuthorize("hasRole('USER') or hasRole('ADMIN')")
+    public ResponseEntity<ApiResponse<OrderDTO>> placeOrder(@RequestHeader("userId") Long userId) {
+        logger.info("Placing new order for user ID: {}", userId);
+        OrderDTO order = orderService.placeOrder(userId);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(ApiResponse.success(order, "Order placed successfully"));
     }
 
-    @GetMapping("/me")
-    public ResponseEntity<List<OrderResponse>> myOrders(@AuthenticationPrincipal UserDetails userDetails) {
-        return ResponseEntity.ok(orderService.getOrdersForUser(userDetails.getUsername()));
+    /**
+     * Get user's orders
+     */
+    @GetMapping("/my-orders")
+    @PreAuthorize("hasRole('USER') or hasRole('ADMIN')")
+    public ResponseEntity<ApiResponse<List<OrderDTO>>> getUserOrders(@RequestHeader("userId") Long userId) {
+        logger.info("Fetching orders for user ID: {}", userId);
+        List<OrderDTO> orders = orderService.getUserOrders(userId);
+        return ResponseEntity.ok(ApiResponse.success(orders, "Orders retrieved successfully"));
     }
 
-    @GetMapping("/{id}")
-    public ResponseEntity<OrderResponse> get(@PathVariable Long id) {
-        return ResponseEntity.ok(orderService.getOrderById(id));
+    /**
+     * Get order by ID
+     */
+    @GetMapping("/{orderId}")
+    @PreAuthorize("hasRole('USER') or hasRole('ADMIN')")
+    public ResponseEntity<ApiResponse<OrderDTO>> getOrderById(
+            @RequestHeader("userId") Long userId,
+            @PathVariable Long orderId) {
+        logger.info("Fetching order with ID: {} for user ID: {}", orderId, userId);
+        OrderDTO order = orderService.getOrderById(userId, orderId);
+        return ResponseEntity.ok(ApiResponse.success(order, "Order retrieved successfully"));
     }
 
-    @GetMapping
-    @PreAuthorize("hasAuthority('ROLE_ADMIN')")
-    public ResponseEntity<List<OrderResponse>> all() {
-        return ResponseEntity.ok(orderService.getAllOrders());
+    /**
+     * Cancel order
+     */
+    @PutMapping("/{orderId}/cancel")
+    @PreAuthorize("hasRole('USER') or hasRole('ADMIN')")
+    public ResponseEntity<ApiResponse<OrderDTO>> cancelOrder(
+            @RequestHeader("userId") Long userId,
+            @PathVariable Long orderId) {
+        logger.info("Cancelling order with ID: {} for user ID: {}", orderId, userId);
+        OrderDTO order = orderService.cancelOrder(userId, orderId);
+        return ResponseEntity.ok(ApiResponse.success(order, "Order cancelled successfully"));
     }
 
-    @PutMapping("/{id}/propose")
-    @PreAuthorize("hasAuthority('ROLE_ADMIN')")
-    public ResponseEntity<OrderResponse> proposeUpdate(@PathVariable Long id, @RequestBody AdminOrderUpdateRequest req) {
-        return ResponseEntity.ok(orderService.adminUpdateOrder(id, req));
+    /**
+     * Get all orders (Admin only)
+     */
+    @GetMapping("/admin/all")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<ApiResponse<List<OrderDTO>>> getAllOrders() {
+        logger.info("Fetching all orders (Admin)");
+        List<OrderDTO> orders = orderService.getAllOrders();
+        return ResponseEntity.ok(ApiResponse.success(orders, "All orders retrieved successfully"));
     }
 
-    @PutMapping("/{id}/approve")
-    @PreAuthorize("hasAuthority('ROLE_ADMIN')")
-    public ResponseEntity<OrderResponse> approve(@PathVariable Long id) {
-        return ResponseEntity.ok(orderService.adminApproveModification(id));
+    /**
+     * Update order status (Admin only)
+     */
+    @PutMapping("/admin/{orderId}/status")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<ApiResponse<OrderDTO>> updateOrderStatus(
+            @PathVariable Long orderId,
+            @RequestParam OrderStatus status) {
+        logger.info("Updating order status to {} for order ID: {}", status, orderId);
+        OrderDTO order = orderService.updateOrderStatus(orderId, status);
+        return ResponseEntity.ok(ApiResponse.success(order, "Order status updated successfully"));
+    }
+
+    /**
+     * Get orders by status (Admin only)
+     */
+    @GetMapping("/admin/status/{status}")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<ApiResponse<List<OrderDTO>>> getOrdersByStatus(@PathVariable OrderStatus status) {
+        logger.info("Fetching orders with status: {}", status);
+        List<OrderDTO> orders = orderService.getOrdersByStatus(status);
+        return ResponseEntity.ok(ApiResponse.success(orders, "Orders retrieved successfully"));
     }
 }

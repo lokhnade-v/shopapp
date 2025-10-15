@@ -1,13 +1,22 @@
 package com.yash.shopapp.service;
 
-import com.yash.shopapp.dto.CategoryDto;
+import com.yash.shopapp.dto.CategoryDTO;
 
 import java.util.List;
 
+/**
+ * Service interface for category management operations.
+ * Handles CRUD operations for product categories.
+ */
 public interface CategoryService {
-    CategoryDto createCategory(CategoryDto dto);
-    CategoryDto updateCategory(Long id, CategoryDto dto);
-    void deleteCategory(Long id);
-    List<CategoryDto> getAllCategories();
-    CategoryDto getCategoryById(Long id);
+
+    CategoryDTO createCategory(CategoryDTO categoryDTO);
+
+    CategoryDTO getCategoryById(Long categoryId);
+
+    List<CategoryDTO> getAllCategories();
+
+    CategoryDTO updateCategory(Long categoryId, CategoryDTO categoryDTO);
+
+    void deleteCategory(Long categoryId);
 }

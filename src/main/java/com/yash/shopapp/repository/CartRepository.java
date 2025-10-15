@@ -1,13 +1,21 @@
 package com.yash.shopapp.repository;
 
-import com.yash.shopapp.entity.Cart;
-import com.yash.shopapp.entity.User;
+import com.yash.shopapp.models.Cart;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.util.Optional;
 
+/**
+ * Repository interface for Cart entity.
+ */
 @Repository
 public interface CartRepository extends JpaRepository<Cart, Long> {
-    Optional<Cart> findByUser(User user);
+
+    Optional<Cart> findByUserId(Long userId);
+
+    @Query("SELECT c FROM Cart c JOIN FETCH c.cartItems WHERE c.user.id = :userId")
+    Optional<Cart> findByUserIdWithItems(@Param("userId") Long userId);
 }

@@ -1,133 +1,235 @@
 package com.yash.shopapp.serviceImpl;
 
-import com.yash.shopapp.dto.AdminOrderUpdateRequest;
-import com.yash.shopapp.dto.CheckoutRequest;
-import com.yash.shopapp.dto.OrderResponse;
-import com.yash.shopapp.entity.*;
-import com.yash.shopapp.enumm.OrderStatus;
+import com.yash.shopapp.dto.OrderDTO;
+import com.yash.shopapp.dto.OrderItemDTO;
+import com.yash.shopapp.enums.OrderStatus;
+import com.yash.shopapp.exception.InsufficientInventoryException;
 import com.yash.shopapp.exception.ResourceNotFoundException;
-import com.yash.shopapp.repository.*;
+import com.yash.shopapp.models.*;
+import com.yash.shopapp.repository.OrderRepository;
+import com.yash.shopapp.repository.ProductRepository;
+import com.yash.shopapp.service.CartService;
 import com.yash.shopapp.service.OrderService;
-import jakarta.transaction.Transactional;
-import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
+import com.yash.shopapp.service.UserService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.time.Instant;
 import java.util.List;
 import java.util.stream.Collectors;
 
 /**
- * Order service: checkout creates an order from cart, admin can propose modifications which must be approved.
+ * Implementation of OrderService interface.
+ * Provides business logic for order management operations.
  */
 @Service
-@RequiredArgsConstructor
-@Slf4j
+@Transactional
 public class OrderServiceImpl implements OrderService {
 
-    private final CartRepository cartRepository;
-    private final UserRepository userRepository;
-    private final OrderRepository orderRepository;
-    private final OrderItemRepository orderItemRepository;
-    private final ProductRepository productRepository;
+    private static final Logger logger = LoggerFactory.getLogger(OrderServiceImpl.class);
+
+    @Autowired
+    private OrderRepository orderRepository;
+
+    @Autowired
+    private CartService cartService;
+
+    @Autowired
+    private UserService userService;
+
+    @Autowired
+    private ProductRepository productRepository;
 
     @Override
-    @Transactional
-    public OrderResponse checkout(String userEmail, CheckoutRequest request) {
-        User user = userRepository.findByEmail(userEmail).orElseThrow(() -> new ResourceNotFoundException("User not found"));
-        Cart cart = cartRepository.findByUser(user).orElseThrow(() -> new ResourceNotFoundException("Cart not found"));
+    public OrderDTO placeOrder(Long userId) {
+        logger.info("Placing order for user ID: {}", userId);
 
-        if (cart.getCartItems()==null || cart.getCartItems().isEmpty()) {
-            throw new RuntimeException("Cart is empty");
+        // Get user cart items
+        List<com.yash.shopapp.dto.CartItemDTO> cartItems = cartService.getCartItems(userId);
+
+        if (cartItems.isEmpty()) {
+            throw new RuntimeException("Cannot place order with empty cart");
         }
 
-        Order order = Order.builder()
-                .user(user)
-                .orderDate(Instant.now())
-                .status(OrderStatus.PENDING)
-                .totalAmount(BigDecimal.ZERO)
-                .build();
-        Order saved = orderRepository.save(order);
+        // Validate inventory and calculate total
+        BigDecimal totalAmount = BigDecimal.ZERO;
+        for (com.yash.shopapp.dto.CartItemDTO cartItem : cartItems) {
+            Product product = productRepository.findById(cartItem.getProductId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Product", "id", cartItem.getProductId()));
 
-        BigDecimal total = BigDecimal.ZERO;
-        for (CartItem ci : cart.getCartItems()) {
-            Product p = productRepository.findById(ci.getProduct().getId()).orElseThrow(() -> new ResourceNotFoundException("Product not found"));
-            BigDecimal price = p.getPrice()!=null ? p.getPrice() : BigDecimal.ZERO;
-            OrderItem oi = OrderItem.builder().order(saved).product(p).quantity(ci.getQuantity()).price(price).build();
-            orderItemRepository.save(oi);
-            saved.getOrderItems().add(oi);
-            total = total.add(price.multiply(BigDecimal.valueOf(ci.getQuantity())));
-            // reduce inventory
-            p.setInventory(p.getInventory() - ci.getQuantity());
-            productRepository.save(p);
+            if (product.getInventory() < cartItem.getQuantity()) {
+                throw new InsufficientInventoryException(product.getName(), cartItem.getQuantity(), product.getInventory());
+            }
+
+            BigDecimal itemTotal = cartItem.getProductPrice().multiply(BigDecimal.valueOf(cartItem.getQuantity()));
+            totalAmount = totalAmount.add(itemTotal);
         }
 
-        saved.setTotalAmount(total);
-        orderRepository.save(saved);
+        // Create order
+        User user = userService.getUserById(userId);
+        Order order = new Order();
+        order.setUser(user);
+        order.setTotalAmount(totalAmount);
+        order.setStatus(OrderStatus.PENDING);
 
-        // clear cart
-        cart.getCartItems().clear();
-        cartRepository.save(cart);
+        // Create order items and update inventory
+        for (com.yash.shopapp.dto.CartItemDTO cartItem : cartItems) {
+            Product product = productRepository.findById(cartItem.getProductId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Product", "id", cartItem.getProductId()));
 
-        log.info("Created order id={} for user={}", saved.getId(), userEmail);
-        return toResponse(saved);
-    }
+            // Update inventory
+            product.setInventory(product.getInventory() - cartItem.getQuantity());
+            productRepository.save(product);
 
-    @Override
-    public List<OrderResponse> getOrdersForUser(String userEmail) {
-        User user = userRepository.findByEmail(userEmail).orElseThrow(() -> new ResourceNotFoundException("User not found"));
-        return orderRepository.findByUser(user).stream().map(this::toResponse).collect(Collectors.toList());
-    }
+            // Create order item
+            OrderItem orderItem = new OrderItem();
+            orderItem.setOrder(order);
+            orderItem.setProduct(product);
+            orderItem.setQuantity(cartItem.getQuantity());
+            orderItem.setUnitPrice(cartItem.getProductPrice());
+            orderItem.setTotalPrice(cartItem.getTotalPrice());
 
-    @Override
-    public List<OrderResponse> getAllOrders() {
-        return orderRepository.findAll().stream().map(this::toResponse).collect(Collectors.toList());
-    }
-
-    @Override
-    public OrderResponse getOrderById(Long id) {
-        Order o = orderRepository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Order not found"));
-        return toResponse(o);
-    }
-
-    @Override
-    @Transactional
-    public OrderResponse adminUpdateOrder(Long id, AdminOrderUpdateRequest req) {
-        Order o = orderRepository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Order not found"));
-        // propose change - set status to newStatus but set to PROCESSING and require approval flag using description in order (we'll use order.status as PENDING until approval)
-        // For simplicity: store desired status in order.totalAmount sign? Instead, we will attach an OrderItem note - but model lacks fields.
-        // Simpler: set status to PROCESSING and store adminNote in a transient log (we'll log it) and set a flag by adding an OrderItem with quantity 0 - not ideal.
-        // Instead, we will set status to PROCESSING and require explicit approval endpoint to set to req.newStatus via adminApproveModification.
-        o.setStatus(OrderStatus.PROCESSING);
-        orderRepository.save(o);
-        log.info("Admin proposed update for order id={} to status {} (note={})", id, req.getNewStatus(), req.getAdminNote());
-        return toResponse(o);
-    }
-
-    @Override
-    @Transactional
-    public OrderResponse adminApproveModification(Long id) {
-        Order o = orderRepository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Order not found"));
-        // Approve by setting to SHIPPED for example; in a real app we'd track proposed status. Here we'll set to PROCESSING->SHIPPED as approval.
-        if (o.getStatus() == OrderStatus.PROCESSING) {
-            o.setStatus(OrderStatus.SHIPPED);
-            orderRepository.save(o);
-            log.info("Admin approved modification for order id={}", id);
+            order.getOrderItems().add(orderItem);
         }
-        return toResponse(o);
+
+        Order savedOrder = orderRepository.save(order);
+
+        // Clear cart after successful order
+        cartService.clearCart(userId);
+
+        logger.info("Order placed successfully with ID: {}", savedOrder.getId());
+        return convertToDTO(savedOrder);
     }
 
-    private OrderResponse toResponse(Order o) {
-        return OrderResponse.builder()
-                .id(o.getId())
-                .userEmail(o.getUser().getEmail())
-                .totalAmount(o.getTotalAmount())
-                .status(o.getStatus())
-                .orderDate(o.getOrderDate())
-                .items(o.getOrderItems().stream().map(oi -> OrderResponse.OrderItemDto.builder()
-                        .id(oi.getId()).productId(oi.getProduct().getId()).productName(oi.getProduct().getName())
-                        .quantity(oi.getQuantity()).price(oi.getPrice()).build()).collect(Collectors.toList()))
-                .build();
+    @Override
+    @Transactional(readOnly = true)
+    public List<OrderDTO> getUserOrders(Long userId) {
+        logger.debug("Fetching orders for user ID: {}", userId);
+        return orderRepository.findByUserIdWithItems(userId).stream()
+                .map(this::convertToDTO)
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public OrderDTO getOrderById(Long userId, Long orderId) {
+        logger.debug("Fetching order with ID: {} for user ID: {}", orderId, userId);
+        Order order = orderRepository.findByIdWithItems(orderId)
+                .orElseThrow(() -> new ResourceNotFoundException("Order", "id", orderId));
+
+        // Check if order belongs to user (unless admin)
+        if (!order.getUser().getId().equals(userId)) {
+            throw new ResourceNotFoundException("Order", "id", orderId);
+        }
+
+        return convertToDTO(order);
+    }
+
+    @Override
+    public OrderDTO cancelOrder(Long userId, Long orderId) {
+        logger.info("Cancelling order with ID: {} for user ID: {}", orderId, userId);
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new ResourceNotFoundException("Order", "id", orderId));
+
+        // Check if order belongs to user
+        if (!order.getUser().getId().equals(userId)) {
+            throw new ResourceNotFoundException("Order", "id", orderId);
+        }
+
+        // Check if order can be cancelled
+        if (order.getStatus() == OrderStatus.SHIPPED || order.getStatus() == OrderStatus.DELIVERED) {
+            throw new RuntimeException("Cannot cancel order that has already been shipped or delivered");
+        }
+
+        // Restore inventory
+        for (OrderItem orderItem : order.getOrderItems()) {
+            Product product = orderItem.getProduct();
+            product.setInventory(product.getInventory() + orderItem.getQuantity());
+            productRepository.save(product);
+        }
+
+        order.setStatus(OrderStatus.CANCELLED);
+        Order updatedOrder = orderRepository.save(order);
+
+        logger.info("Order cancelled successfully with ID: {}", orderId);
+        return convertToDTO(updatedOrder);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<OrderDTO> getAllOrders() {
+        logger.debug("Fetching all orders");
+        return orderRepository.findAll().stream()
+                .map(this::convertToDTO)
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    public OrderDTO updateOrderStatus(Long orderId, OrderStatus status) {
+        logger.info("Updating order status to {} for order ID: {}", status, orderId);
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new ResourceNotFoundException("Order", "id", orderId));
+
+        order.setStatus(status);
+        Order updatedOrder = orderRepository.save(order);
+
+        logger.info("Order status updated successfully for order ID: {}", orderId);
+        return convertToDTO(updatedOrder);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<OrderDTO> getOrdersByStatus(OrderStatus status) {
+        logger.debug("Fetching orders with status: {}", status);
+        return orderRepository.findByStatus(status).stream()
+                .map(this::convertToDTO)
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * Convert Order entity to OrderDTO
+     */
+    private OrderDTO convertToDTO(Order order) {
+        if (order == null) {
+            return null;
+        }
+
+        List<OrderItemDTO> orderItems = order.getOrderItems().stream()
+                .map(this::convertOrderItemToDTO)
+                .collect(Collectors.toList());
+
+        // Create OrderDTO with all fields
+        OrderDTO orderDTO = new OrderDTO();
+        orderDTO.setId(order.getId());
+        orderDTO.setUserId(order.getUser().getId());
+        orderDTO.setUserEmail(order.getUser().getEmail());
+        orderDTO.setUserName(order.getUser().getFirstName() + " " + order.getUser().getLastName());
+        orderDTO.setTotalAmount(order.getTotalAmount());
+        orderDTO.setStatus(order.getStatus());
+        orderDTO.setOrderDate(order.getOrderDate());
+        orderDTO.setOrderItems(orderItems);
+
+        return orderDTO;
+    }
+
+    /**
+     * Convert OrderItem entity to OrderItemDTO
+     */
+    private OrderItemDTO convertOrderItemToDTO(OrderItem orderItem) {
+        if (orderItem == null) {
+            return null;
+        }
+
+        OrderItemDTO dto = new OrderItemDTO();
+        dto.setProductId(orderItem.getProduct().getId());
+        dto.setProductName(orderItem.getProduct().getName());
+        dto.setQuantity(orderItem.getQuantity());
+        dto.setUnitPrice(orderItem.getUnitPrice());
+        dto.setTotalPrice(orderItem.getTotalPrice());
+
+        return dto;
     }
 }

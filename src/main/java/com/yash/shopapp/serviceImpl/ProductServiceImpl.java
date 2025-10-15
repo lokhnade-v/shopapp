@@ -1,129 +1,217 @@
 package com.yash.shopapp.serviceImpl;
 
-import com.yash.shopapp.dto.ProductDto;
-import com.yash.shopapp.dto.ProductResponse;
-import com.yash.shopapp.entity.Image;
-import com.yash.shopapp.entity.Product;
+import com.yash.shopapp.dto.ProductDTO;
 import com.yash.shopapp.exception.ResourceAlreadyExistsException;
 import com.yash.shopapp.exception.ResourceNotFoundException;
+import com.yash.shopapp.models.Category;
+import com.yash.shopapp.models.Image;
+import com.yash.shopapp.models.Product;
+import com.yash.shopapp.repository.CategoryRepository;
 import com.yash.shopapp.repository.ImageRepository;
 import com.yash.shopapp.repository.ProductRepository;
 import com.yash.shopapp.service.ProductService;
-import org.modelmapper.ModelMapper;
-import org.springframework.beans.factory.annotation.Value;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
-import java.nio.file.*;
-import java.time.Instant;
 import java.util.List;
 import java.util.stream.Collectors;
 
 /**
- * Product service implementation.
+ * Implementation of ProductService interface.
+ * Provides business logic for product management operations.
  */
 @Service
+@Transactional
 public class ProductServiceImpl implements ProductService {
 
-    private final ProductRepository productRepository;
-    private final ImageRepository imageRepository;
-    private final ModelMapper modelMapper;
+    private static final Logger logger = LoggerFactory.getLogger(ProductServiceImpl.class);
 
-    @Value("${file.upload-dir}")
-    private String uploadDir;
+    @Autowired
+    private ProductRepository productRepository;
 
-    public ProductServiceImpl(ProductRepository productRepository, ImageRepository imageRepository, ModelMapper modelMapper) {
-        this.productRepository = productRepository;
-        this.imageRepository = imageRepository;
-        this.modelMapper = modelMapper;
+    @Autowired
+    private CategoryRepository categoryRepository;
+
+    @Autowired
+    private ImageRepository imageRepository;
+
+    @Override
+    public ProductDTO createProduct(ProductDTO productDTO, List<MultipartFile> images) {
+        logger.info("Creating new product: {}", productDTO.getName());
+
+        // Check if product already exists
+        if (productRepository.existsByName(productDTO.getName())) {
+            logger.warn("Product creation failed: Product with name {} already exists", productDTO.getName());
+            throw new ResourceAlreadyExistsException("Product", "name", productDTO.getName());
+        }
+
+        // Get category
+        Category category = categoryRepository.findById(productDTO.getCategoryId())
+                .orElseThrow(() -> new ResourceNotFoundException("Category", "id", productDTO.getCategoryId()));
+
+        // Create product
+        com.yash.shopapp.models.Product product = new Product();
+        product.setName(productDTO.getName());
+        product.setBrand(productDTO.getBrand());
+        product.setPrice(productDTO.getPrice());
+        product.setInventory(productDTO.getInventory());
+        product.setDescription(productDTO.getDescription());
+        product.setCategory(category);
+
+        // Save product first to get ID
+        Product savedProduct = productRepository.save(product);
+
+        // Save images if provided
+        if (images != null && !images.isEmpty()) {
+            saveProductImages(savedProduct, images);
+        }
+
+        ProductDTO savedProductDTO = convertToDTO(savedProduct);
+        logger.info("Product created successfully with ID: {}", savedProduct.getId());
+        return savedProductDTO;
     }
 
     @Override
-    @Transactional
-    public com.yash.shopapp.dto.ProductResponse createProduct(ProductDto dto, List<MultipartFile> images) {
-        productRepository.findByName(dto.getName()).ifPresent(p -> { throw new ResourceAlreadyExistsException("Product already exists"); });
+    @Transactional(readOnly = true)
+    public ProductDTO getProductById(Long productId) {
+        logger.debug("Fetching product with ID: {}", productId);
+        Product product = productRepository.findById(productId)
+                .orElseThrow(() -> new ResourceNotFoundException("Product", "id", productId));
+        return convertToDTO(product);
+    }
 
-        Product product = Product.builder()
-                .name(dto.getName())
-                .brand(dto.getBrand())
-                .price(dto.getPrice())
-                .inventory(dto.getInventory())
-                .description(dto.getDescription())
-                .build();
+    @Override
+    @Transactional(readOnly = true)
+    public List<ProductDTO> getAllProducts() {
+        logger.debug("Fetching all products");
+        return productRepository.findAll().stream()
+                .map(this::convertToDTO)
+                .collect(Collectors.toList());
+    }
 
-        Product saved = productRepository.save(product);
+    @Override
+    @Transactional(readOnly = true)
+    public List<ProductDTO> getProductsByCategory(Long categoryId) {
+        logger.debug("Fetching products for category ID: {}", categoryId);
+        return productRepository.findByCategoryId(categoryId).stream()
+                .map(this::convertToDTO)
+                .collect(Collectors.toList());
+    }
 
-        if (images != null) {
-            Path dir = Paths.get(uploadDir);
-            try { Files.createDirectories(dir); } catch (IOException e) { throw new RuntimeException(e); }
+    @Override
+    @Transactional(readOnly = true)
+    public List<ProductDTO> searchProducts(String keyword) {
+        logger.debug("Searching products with keyword: {}", keyword);
+        return productRepository.findByNameContaining(keyword).stream()
+                .map(this::convertToDTO)
+                .collect(Collectors.toList());
+    }
 
-            for (MultipartFile file : images) {
-                String filename = Instant.now().toEpochMilli() + "_" + file.getOriginalFilename();
-                Path target = dir.resolve(filename);
+    @Override
+    public ProductDTO updateProduct(Long productId, ProductDTO productDTO) {
+        logger.info("Updating product with ID: {}", productId);
+        Product product = productRepository.findById(productId)
+                .orElseThrow(() -> new ResourceNotFoundException("Product", "id", productId));
+
+        // Check if name is being changed and if new name already exists
+        if (!product.getName().equals(productDTO.getName()) &&
+                productRepository.existsByName(productDTO.getName())) {
+            throw new ResourceAlreadyExistsException("Product", "name", productDTO.getName());
+        }
+
+        Category category = categoryRepository.findById(productDTO.getCategoryId())
+                .orElseThrow(() -> new ResourceNotFoundException("Category", "id", productDTO.getCategoryId()));
+
+        product.setName(productDTO.getName());
+        product.setBrand(productDTO.getBrand());
+        product.setPrice(productDTO.getPrice());
+        product.setInventory(productDTO.getInventory());
+        product.setDescription(productDTO.getDescription());
+        product.setCategory(category);
+
+        Product updatedProduct = productRepository.save(product);
+        logger.info("Product updated successfully with ID: {}", productId);
+        return convertToDTO(updatedProduct);
+    }
+
+    @Override
+    public void deleteProduct(Long productId) {
+        logger.info("Deleting product with ID: {}", productId);
+        Product product = productRepository.findById(productId)
+                .orElseThrow(() -> new ResourceNotFoundException("Product", "id", productId));
+
+        // Delete associated images first
+        imageRepository.deleteByProductId(productId);
+        productRepository.delete(product);
+        logger.info("Product deleted successfully with ID: {}", productId);
+    }
+
+    @Override
+    public void addProductImages(Long productId, List<MultipartFile> images) {
+        logger.info("Adding images to product with ID: {}", productId);
+        Product product = productRepository.findById(productId)
+                .orElseThrow(() -> new ResourceNotFoundException("Product", "id", productId));
+
+        saveProductImages(product, images);
+        logger.info("Added {} images to product with ID: {}", images.size(), productId);
+    }
+
+    @Override
+    public void removeProductImage(Long productId, Long imageId) {
+        logger.info("Removing image with ID: {} from product with ID: {}", imageId, productId);
+        Image image = imageRepository.findById(imageId)
+                .orElseThrow(() -> new ResourceNotFoundException("Image", "id", imageId));
+
+        if (!image.getProduct().getId().equals(productId)) {
+            throw new ResourceNotFoundException("Image", "id", imageId);
+        }
+
+        imageRepository.delete(image);
+        logger.info("Image removed successfully");
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public byte[] getProductImage(Long imageId) {
+        logger.debug("Fetching image with ID: {}", imageId);
+        Image image = imageRepository.findById(imageId)
+                .orElseThrow(() -> new ResourceNotFoundException("Image", "id", imageId));
+        return image.getImageData();
+    }
+
+    private void saveProductImages(Product product, List<MultipartFile> images) {
+        for (MultipartFile file : images) {
+            if (!file.isEmpty()) {
                 try {
-                    file.transferTo(target.toFile());
+                    Image image = new Image();
+                    image.setFileName(file.getOriginalFilename());
+                    image.setFileType(file.getContentType());
+                    image.setImageData(file.getBytes());
+                    image.setProduct(product);
+                    imageRepository.save(image);
                 } catch (IOException e) {
-                    throw new RuntimeException("Failed to save file", e);
+                    logger.error("Error saving image: {}", file.getOriginalFilename(), e);
+                    throw new RuntimeException("Failed to save image: " + file.getOriginalFilename(), e);
                 }
-                Image img = Image.builder().fileName(filename).fileType(file.getContentType()).product(saved).build();
-                imageRepository.save(img);
-                saved.getImages().add(img);
-            }
-            productRepository.save(saved);
-        }
-
-        ProductResponse resp = modelMapper.map(saved, ProductResponse.class);
-        if (saved.getImages() != null) {
-            resp.setImageFileNames(saved.getImages().stream().map(Image::getFileName).collect(Collectors.toList()));
-        }
-        return resp;
-    }
-
-    @Override
-    public List<ProductResponse> getAllProducts() {
-        return productRepository.findAll().stream().map(p -> {
-            ProductResponse resp = modelMapper.map(p, ProductResponse.class);
-            if (p.getImages()!=null) resp.setImageFileNames(p.getImages().stream().map(Image::getFileName).collect(Collectors.toList()));
-            return resp;
-        }).collect(Collectors.toList());
-    }
-
-    @Override
-    public ProductResponse getProductById(Long id) {
-        Product p = productRepository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Product not found"));
-        ProductResponse resp = modelMapper.map(p, ProductResponse.class);
-        if (p.getImages()!=null) resp.setImageFileNames(p.getImages().stream().map(Image::getFileName).collect(Collectors.toList()));
-        return resp;
-    }
-
-    @Override
-    @Transactional
-    public ProductResponse updateProduct(Long id, ProductDto dto) {
-        Product p = productRepository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Product not found"));
-        p.setName(dto.getName());
-        p.setBrand(dto.getBrand());
-        p.setPrice(dto.getPrice());
-        p.setInventory(dto.getInventory());
-        p.setDescription(dto.getDescription());
-        Product saved = productRepository.save(p);
-        ProductResponse resp = modelMapper.map(saved, ProductResponse.class);
-        if (saved.getImages()!=null) resp.setImageFileNames(saved.getImages().stream().map(Image::getFileName).collect(Collectors.toList()));
-        return resp;
-    }
-
-    @Override
-    @Transactional
-    public void deleteProduct(Long id) {
-        Product p = productRepository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Product not found"));
-        // delete images from FS
-        if (p.getImages() != null) {
-            for (Image img : p.getImages()) {
-                Path target = Paths.get(uploadDir).resolve(img.getFileName());
-                try { Files.deleteIfExists(target); } catch (IOException ignored) {}
             }
         }
-        productRepository.delete(p);
+    }
+
+    private ProductDTO convertToDTO(Product product) {
+        ProductDTO dto = new ProductDTO();
+        dto.setId(product.getId());
+        dto.setName(product.getName());
+        dto.setBrand(product.getBrand());
+        dto.setPrice(product.getPrice());
+        dto.setInventory(product.getInventory());
+        dto.setDescription(product.getDescription());
+        dto.setCategoryId(product.getCategory().getId());
+        dto.setCategoryName(product.getCategory().getName());
+        return dto;
     }
 }
